@@ -6,7 +6,7 @@
     "require": {
         "php": "^8.5.13",
         "componenta/interceptor": "^4.0",
-        "symfony/serializer": "^8.1"
+        "symfony/serializer": "^8.1.12"
     },
     "require-dev": {
         "pestphp/pest": "^4.0",

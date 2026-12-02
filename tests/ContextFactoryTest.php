@@ -19,6 +19,7 @@ use Componenta\Interceptor\InterceptingExecutor;
 use Componenta\Interceptor\Serialization\Attribute\Serialize;
 use Componenta\Interceptor\Serialization\SerializeInterceptor;
 use InvalidArgumentException;
+use PHPUnit\Framework\MockObject\Runtime\PropertyHook;
 use RuntimeException;
 use Symfony\Component\Serializer\Encoder\JsonEncoder;
 use Symfony\Component\Serializer\Serializer;
@@ -218,6 +219,48 @@ it('accepts a public context without reflection for static and callback serializ
     expect($context->reflector)->toBeNull()
         ->and($serializer->calls)->toBe([['value', 'json', ['groups' => ['base'], 'extra' => true]]]);
 });
+
+it('serializes literal options without reading callable reflection', function (): void {
+    $context = $this->createMock(CallableContextInterface::class);
+    $context->expects($this->never())->method(PropertyHook::get('reflector'));
+    $interceptor = new SerializeInterceptor(new Serializer([], [new JsonEncoder()]), context: [
+        'json_encode_options' => JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES,
+    ]);
+
+    expect($interceptor->intercept($context, contextFactoryResult(['url' => '/items', 'label' => 'тест'])))
+        ->toBe('{"url":"/items","label":"тест"}');
+});
+
+it('resolves a mapped property through the prepared callable context', function (): void {
+    $query = (object) ['flags' => JSON_UNESCAPED_SLASHES];
+    $context = $this->createStub(CallableContextInterface::class);
+    $context->method(PropertyHook::get('prepared'))->willReturn(true);
+    $context->method(PropertyHook::get('parameters'))->willReturn([17 => $query]);
+    $context->method(PropertyHook::get('reflector'))->willReturn(
+        new \ReflectionFunction(static fn (object $query): array => []),
+    );
+    $context->method('getParameter')->willReturnCallback(
+        static fn (string|int $name, mixed $default = null): mixed => $name === 'query' ? $query : $default,
+    );
+    $interceptor = new SerializeInterceptor(new Serializer([], [new JsonEncoder()]), context: [
+        'query' => 'flags',
+        Serialize::ATTR_MAP => ['flags' => 'json_encode_options'],
+    ]);
+
+    expect($interceptor->intercept($context, contextFactoryResult(['url' => '/items'])))->toBe('{"url":"/items"}');
+});
+
+it('retains the declared variadic mapping in a prepared context', function (bool $named): void {
+    $target = new CallableContext(static fn (object ...$options): array => []);
+    $options = (object) ['flags' => JSON_UNESCAPED_SLASHES];
+    $prepared = $target->withPreparedParameters($named ? ['options' => $options] : [$options]);
+    $interceptor = new SerializeInterceptor(new Serializer([], [new JsonEncoder()]), context: [
+        'options' => 'flags',
+        Serialize::ATTR_MAP => ['flags' => 'json_encode_options'],
+    ]);
+
+    expect($interceptor->intercept($prepared, contextFactoryResult(['url' => '/items'])))->toBe('{"url":"/items"}');
+})->with(['positional' => false, 'named' => true]);
 
 it('uses native argument errors instead of injecting callback suffix dependencies', function (): void {
     $serializer = new ContextFactorySerializer();

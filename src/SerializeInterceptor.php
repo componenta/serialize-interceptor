@@ -10,6 +10,7 @@ use Componenta\Interceptor\ContextHandlerInterface;
 use Componenta\Interceptor\InterceptorInterface;
 use Componenta\Interceptor\Serialization\Attribute\Serialize;
 use InvalidArgumentException;
+use ReflectionParameter;
 use Symfony\Component\Serializer\SerializerInterface;
 
 final readonly class SerializeInterceptor implements InterceptorInterface
@@ -84,7 +85,7 @@ final readonly class SerializeInterceptor implements InterceptorInterface
             return [];
         }
 
-        $paramPositions = $this->getParameterPositions($context);
+        $parametersByName = null;
         /** @var array<string, string> $map */
         $map = $this->context[Serialize::ATTR_MAP] ?? [];
         $resolved = [];
@@ -94,19 +95,28 @@ final readonly class SerializeInterceptor implements InterceptorInterface
                 continue;
             }
 
-            if (is_string($value) && isset($paramPositions[$key])) {
-                $position = $paramPositions[$key];
-                $parameterKey = array_key_exists($key, $context->parameters) ? $key : $position;
+            $isPropertyName = is_string($value);
+            if ($isPropertyName) {
+                $parametersByName ??= $this->getParametersByName($context);
+            }
+            if ($isPropertyName && isset($parametersByName[$key])) {
+                $parameter = $parametersByName[$key];
+                static $unresolved = new \stdClass();
+                if ($context->prepared && !$parameter->isVariadic()) {
+                    $param = $context->getParameter($key, $unresolved);
+                } else {
+                    $parameters = $context->parameters;
+                    $parameterKey = array_key_exists($key, $parameters) ? $key : $parameter->getPosition();
+                    $param = array_key_exists($parameterKey, $parameters) ? $parameters[$parameterKey] : $unresolved;
+                }
 
-                if (!array_key_exists($parameterKey, $context->parameters)) {
+                if ($param === $unresolved) {
                     throw new InvalidArgumentException(sprintf(
                         '#[Serialize] context references parameter "%s" (position %d) which was not resolved.',
                         $key,
-                        $position,
+                        $parameter->getPosition(),
                     ));
                 }
-
-                $param = $context->parameters[$parameterKey];
 
                 if (!is_object($param) || !property_exists($param, $value)) {
                     throw new InvalidArgumentException(sprintf(
@@ -131,14 +141,14 @@ final readonly class SerializeInterceptor implements InterceptorInterface
     }
 
     /**
-     * @return array<string, int>
+     * @return array<string, ReflectionParameter>
      */
-    private function getParameterPositions(CallableContextInterface $context): array
+    private function getParametersByName(CallableContextInterface $context): array
     {
         $map = [];
 
         foreach ($context->reflector?->getParameters() ?? [] as $param) {
-            $map[$param->getName()] = $param->getPosition();
+            $map[$param->getName()] = $param;
         }
 
         return $map;

@@ -11,22 +11,7 @@ permissions:
 jobs:
   verify:
     if: startsWith(github.event.head_commit.message, 'Release v')
-    runs-on: ubuntu-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        php: ['8.5.13', '8.5']
-    steps:
-      - uses: actions/checkout@v7
-      - uses: shivammathur/setup-php@v2
-        with:
-          php-version: ${{ matrix.php }}
-          coverage: none
-          tools: composer:v2
-      - run: composer validate --strict
-      - run: composer install --no-interaction --prefer-dist
-      - run: composer test
-      - run: composer analyse
+    uses: ./.github/workflows/verify.yml
 
   publish:
     if: startsWith(github.event.head_commit.message, 'Release v')
@@ -49,8 +34,30 @@ jobs:
             echo "Invalid release tag: $tag" >&2
             exit 1
           fi
+
+          tag_ref="refs/tags/$tag"
+          remote_tag_target() {
+            local refs
+            refs=$(git ls-remote --tags origin "$tag_ref" "$tag_ref^{}") || return "$?"
+            awk -v ref="$tag_ref" '
+              $2 == ref { direct = $1 }
+              $2 == ref "^{}" { peeled = $1 }
+              END { print (peeled != "" ? peeled : direct) }
+            ' <<< "$refs"
+          }
+
+          target=$(remote_tag_target)
+          if [[ -z "$target" ]]; then
+            git push origin "$GITHUB_SHA:$tag_ref"
+            target=$(remote_tag_target)
+          fi
+          if [[ "$target" != "$GITHUB_SHA" ]]; then
+            printf 'Tag %s resolves to %s. Expected %s.\n' "$tag" "${target:-no matching ref}" "$GITHUB_SHA" >&2
+            exit 1
+          fi
+
           if gh release view "$tag" >/dev/null 2>&1; then
             echo "Release $tag already exists."
             exit 0
           fi
-          gh release create "$tag" --target "$GITHUB_SHA" --title "$tag" --generate-notes
+          gh release create "$tag" --verify-tag --title "$tag" --generate-notes

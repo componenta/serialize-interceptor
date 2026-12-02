@@ -20,7 +20,7 @@ composer require componenta/serialize-interceptor
 
 - PHP 8.5.13+
 - `componenta/interceptor` 4 with DI 6 and Config 4
-- `symfony/serializer` 8.1+
+- `symfony/serializer` 8.1.12+
 
 ## Quick Start
 
@@ -75,7 +75,7 @@ Use a capture-free `static function` or a first-class function/static-method ref
 
 ## Parameter-Mapped Context
 
-Context can be built from already resolved method parameters. The array key is the parameter name, and the value is the public property name:
+Context can be built from already resolved method parameters. Use the parameter name as the array key and a publicly readable property name as its value. Prepared contexts resolve fixed parameters through `CallableContextInterface::getParameter()`. A variadic mapping uses its exact named argument first, then the argument at its declared position.
 
 ```php
 use Componenta\Interceptor\Serialization\Attribute\Serialize;
