@@ -2,7 +2,7 @@ name: Verify
 
 on:
   push:
-    branches: [main, 'spec/**', 'refactor/**', 'audit/**']
+    branches: [main, 'release/stable-interceptor-stack-2026-12-08', 'spec/**', 'refactor/**', 'audit/**']
   pull_request:
   workflow_dispatch:
   workflow_call:
@@ -34,6 +34,25 @@ jobs:
         run: composer update --no-interaction --prefer-dist --no-progress --prefer-lowest --prefer-stable
       - if: matrix.dependencies == 'latest'
         run: composer update --no-interaction --prefer-dist --no-progress
+      - name: Verify the stable dependency lock
+        shell: bash
+        run: |
+          php -r '
+              $lock = json_decode(file_get_contents("composer.lock"), true, flags: JSON_THROW_ON_ERROR);
+              if (($lock["minimum-stability"] ?? null) !== "stable" || !empty($lock["stability-flags"]) || !empty($lock["aliases"])) {
+                  throw new RuntimeException("Expected a stable, unaliased dependency lock.");
+              }
+              foreach (array_merge($lock["packages"], $lock["packages-dev"]) as $package) {
+                  if (str_starts_with($package["name"], "componenta/")) {
+                      $dist = $package["dist"] ?? [];
+                      if (($dist["type"] ?? null) !== "zip" || !str_starts_with($dist["url"] ?? "", "https://api.github.com/repos/componenta/")
+                          || preg_match("/^v?[0-9]+(?:[.][0-9]+){1,3}$/D", $package["version"]) !== 1) {
+                          throw new RuntimeException("Expected a stable GitHub ZIP for " . $package["name"]);
+                      }
+                      echo $package["name"], " ", $package["version"], " ", $dist["reference"], PHP_EOL;
+                  }
+              }
+          '
       - run: composer audit --locked
       - run: composer check-platform-reqs
       - run: composer test
