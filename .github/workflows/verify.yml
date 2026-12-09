@@ -2,7 +2,7 @@ name: Verify
 
 on:
   push:
-    branches: [main, 'release/stable-interceptor-stack-2026-12-08', 'spec/**', 'refactor/**', 'audit/**']
+    branches: [main, 'spec/**', 'refactor/**', 'audit/**']
   pull_request:
   workflow_dispatch:
   workflow_call:
