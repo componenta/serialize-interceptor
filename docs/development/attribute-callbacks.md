@@ -2,25 +2,22 @@
 
 ## Dependency target
 
-This package targets PHP 8.5.13+, Interceptor 4, DI 6, Config 4, and Symfony Serializer 8.1+. Its feature branch has the real `2.0.x-dev` alias. The tracked Composer manifest expresses these semantic dependency ranges.
+This package targets PHP 8.5.13+, Interceptor 4, DI 6, Config 4, and Symfony Serializer 8.1+. The tracked Composer manifest expresses these semantic dependency ranges.
 
 The verified source integration uses Interceptor's `spec/attribute-callbacks-2026-11-26` branch and DI [`e4f19ab9a9f6bd18da85fc52c8d478433a32baec`](https://github.com/componenta/di/commit/e4f19ab9a9f6bd18da85fc52c8d478433a32baec), whose Config 4 compatibility change resolves the previous dependency conflict. Composer selected Config 4.0.0, Reflection 3.0.0, Scope 1.0.0, Validation 3.1.0, and Symfony Serializer 8.1.12.
 
-## Reproduce from a clean checkout
+## Verify from a clean checkout
 
-Run from this package's feature branch with PHP 8.5.13+ and Composer:
+Run from the package checkout with PHP 8.5.13+ and Composer.
 
 ```sh
-git clone --no-checkout https://github.com/componenta/di.git .dependencies/di
-git -C .dependencies/di switch -c fix/callback-dependency-baseline-2026-11-26 e4f19ab9a9f6bd18da85fc52c8d478433a32baec
-git clone --branch spec/attribute-callbacks-2026-11-26 https://github.com/componenta/interceptor.git .dependencies/interceptor
-php tools/development-composer.php
-COMPOSER=.composer-development.json composer update --no-interaction --prefer-dist
+composer validate --strict
+composer update --no-interaction --prefer-dist
 composer test
 composer analyse
 ```
 
-The helper creates an ignored development manifest with real path repositories and explicit root branch constraints. It leaves the tracked manifest unchanged and does not override package versions or ignore platform requirements. Optional arguments select existing DI and Interceptor checkouts, in that order. CI uses the same recipe on PHP 8.5.13 and the latest 8.5 patch.
+CI uses the published dependency releases on PHP 8.5.13 and the latest 8.5 patch.
 
 ## Observed verification
 
