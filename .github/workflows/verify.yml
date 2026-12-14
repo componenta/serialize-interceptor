@@ -2,7 +2,7 @@ name: Verify
 
 on:
   push:
-    branches: [main, 'spec/**', 'refactor/**', 'audit/**']
+    branches: [main, dev, 'spec/**', 'refactor/**', 'audit/**']
   pull_request:
   workflow_dispatch:
   workflow_call:
