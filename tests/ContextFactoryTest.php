@@ -108,6 +108,36 @@ it('preserves parameter mapping as a base for explicit callback overrides', func
     expect($serializer->calls)->toBe([['data', 'json', ['include_drafts' => true, 'include_author' => true]]]);
 });
 
+it('renames a numeric property to a string serializer option', function (): void {
+    $serializer = new ContextFactorySerializer();
+    $context = new CallableContext(static fn (object $query): null => null, [(object) ['1' => 'value']]);
+    $interceptor = new SerializeInterceptor($serializer, context: [
+        'query' => '1',
+        Serialize::ATTR_MAP => ['1' => 'first'],
+    ]);
+
+    $interceptor->intercept($context, contextFactoryResult('data'));
+
+    expect($serializer->calls)->toBe([['data', 'json', ['first' => 'value']]]);
+});
+
+it('rejects invalid static serializer keys and property aliases', function (array $options): void {
+    $serializer = new ContextFactorySerializer();
+    $context = new CallableContext(static fn (object $query): null => null, [(object) ['flags' => 7]]);
+
+    expect(static function () use ($serializer, $context, $options): void {
+        $interceptor = new SerializeInterceptor($serializer, context: ['query' => 'flags', ...$options]);
+        $interceptor->intercept($context, contextFactoryResult('data'));
+    })->toThrow(InvalidArgumentException::class, 'serializer context')
+        ->and($serializer->calls)->toBe([]);
+})->with([
+    'integer option key' => [[1 => 'ignored']],
+    'non-array map' => [[Serialize::ATTR_MAP => 'flags']],
+    'integer alias' => [[Serialize::ATTR_MAP => ['flags' => 1]]],
+    'alias normalized by PHP to an integer' => [[Serialize::ATTR_MAP => ['flags' => '1']]],
+    'null alias' => [[Serialize::ATTR_MAP => ['flags' => null]]],
+]);
+
 it('does not compute serializer context or serialize when the continuation throws', function (): void {
     $serializer = new ContextFactorySerializer();
     $failure = new RuntimeException('handler');
@@ -193,16 +223,19 @@ it('exposes the entry context rather than replacements used inside the continuat
 
 it('recomputes callback context on every call without retaining previous overrides', function (): void {
     $serializer = new ContextFactorySerializer();
-    $base = ['groups' => ['base']];
+    $groups = ['base'];
+    $base = ['groups' => &$groups];
     $interceptor = new SerializeInterceptor($serializer, context: $base, contextFactory:
         static fn (mixed $data, CallableContextInterface $context): array => $context->getParameter('context', []),
     );
     $context = new CallableContext(static fn (array $context): mixed => null);
 
     $interceptor->intercept($context->withParameters(['context' => ['groups' => ['first']]]), contextFactoryResult(1));
+    expect($base)->toBe(['groups' => ['base']]);
+    $groups = ['external'];
     $interceptor->intercept($context->withParameters(['context' => []]), contextFactoryResult(2));
 
-    expect($base)->toBe(['groups' => ['base']])
+    expect($base)->toBe(['groups' => ['external']])
         ->and($serializer->calls)->toBe([[1, 'json', ['groups' => ['first']]], [2, 'json', ['groups' => ['base']]]]);
 });
 
@@ -250,6 +283,74 @@ it('resolves a mapped property through the prepared callable context', function 
     expect($interceptor->intercept($context, contextFactoryResult(['url' => '/items'])))->toBe('{"url":"/items"}');
 });
 
+it('binds variadic options after fixed parameters in a custom prepared context', function (): void {
+    $prefix = (object) ['flags' => 1];
+    $option = (object) ['flags' => 7];
+    $slots = [17 => $prefix, 18 => $option];
+    $context = $this->createStub(CallableContextInterface::class);
+    $context->method(PropertyHook::get('prepared'))->willReturn(true);
+    $context->method(PropertyHook::get('parameters'))->willReturn($slots);
+    $context->method(PropertyHook::get('reflector'))->willReturn(
+        new \ReflectionFunction(static fn (object $prefix, object ...$options): null => null),
+    );
+    $context->method('getParameter')->willReturnCallback(
+        static fn (string|int $key, mixed $default = null): mixed => match ($key) {
+            'prefix', 0 => $prefix,
+            default => $slots[$key] ?? $default,
+        },
+    );
+    $context->method('invocationArguments')->willReturn($slots);
+    $serializer = new ContextFactorySerializer();
+    $interceptor = new SerializeInterceptor($serializer, context: ['options' => 'flags']);
+
+    $interceptor->intercept($context, contextFactoryResult('data'));
+
+    expect($serializer->calls)->toBe([['data', 'json', ['flags' => 7]]]);
+});
+
+final class SerializerQueryOptions
+{
+    private int $hidden = 1;
+    public static int $shared = 2;
+    public int $uninitialized;
+    public int $writeOnly { set {} }
+    public ?int $optional = null;
+    public int $computed { get => $this->hidden + 2; }
+}
+
+it('rejects unreadable mapped options before computing or serializing context', function (string $property, array $parameters): void {
+    $context = new CallableContext(static fn (?object $query = null): null => null, $parameters);
+    $serializer = new ContextFactorySerializer();
+    $interceptor = new SerializeInterceptor($serializer, context: ['query' => $property],
+        contextFactory: static function (): never {
+            throw new \LogicException('Invalid mapping reached the factory.');
+        },
+    );
+
+    expect(fn () => $interceptor->intercept($context, contextFactoryResult('data')))
+        ->toThrow(InvalidArgumentException::class, 'query')
+        ->and($serializer->calls)->toBe([]);
+})->with([
+    'missing argument' => ['flags', []],
+    'explicit null argument' => ['flags', [null]],
+    'absent property' => ['flags', [new SerializerQueryOptions()]],
+    'private property' => ['hidden', [new SerializerQueryOptions()]],
+    'static property' => ['shared', [new SerializerQueryOptions()]],
+    'uninitialized property' => ['uninitialized', [new SerializerQueryOptions()]],
+    'write-only property' => ['writeOnly', [new SerializerQueryOptions()]],
+    'property name normalized to an integer key' => ['1', [(object) ['1' => 'flags']]],
+]);
+
+it('reads public nullable and computed options', function (string $property, ?int $expected): void {
+    $serializer = new ContextFactorySerializer();
+    $context = new CallableContext(static fn (object $query): null => null, [new SerializerQueryOptions()]);
+    $interceptor = new SerializeInterceptor($serializer, context: ['query' => $property]);
+
+    $interceptor->intercept($context, contextFactoryResult('data'));
+
+    expect($serializer->calls)->toBe([['data', 'json', [$property => $expected]]]);
+})->with([['optional', null], ['computed', 3]]);
+
 it('retains the declared variadic mapping in a prepared context', function (bool $named): void {
     $target = new CallableContext(static fn (object ...$options): array => []);
     $options = (object) ['flags' => JSON_UNESCAPED_SLASHES];
@@ -261,6 +362,66 @@ it('retains the declared variadic mapping in a prepared context', function (bool
 
     expect($interceptor->intercept($prepared, contextFactoryResult(['url' => '/items'])))->toBe('{"url":"/items"}');
 })->with(['positional' => false, 'named' => true]);
+
+function serializationPipeline(SerializeInterceptor $interceptor): InterceptingExecutor
+{
+    $container = (new ContainerFactory())->create(new Config([], new Environment([])), new DependencyDefinitions([]));
+
+    return new InterceptingExecutor($container->get(CallableExecutorInterface::class), $interceptor);
+}
+
+it('maps the first remaining positional variadic argument after prepared edits', function (string $edit): void {
+    $pipeline = serializationPipeline(new SerializeInterceptor(new Serializer([], [new JsonEncoder()]), context: [
+        'options' => 'flags',
+        Serialize::ATTR_MAP => ['flags' => 'json_encode_options'],
+    ]));
+    $first = (object) ['url' => '/first', 'flags' => JSON_UNESCAPED_SLASHES];
+    $other = (object) ['url' => '/other', 'flags' => 0];
+    $target = new CallableContext(static fn (object ...$options): array => ['url' => $options[0]->url]);
+    $prepared = $target->withPreparedParameters([$other, $first]);
+    $edited = match ($edit) {
+        'removed' => $prepared->withoutParameter(0),
+        'reordered' => $prepared->withParameters([4 => $first, 0 => $other]),
+    };
+
+    expect($pipeline->handle($edited))->toBe('{"url":"/first"}');
+})->with(['removed', 'reordered']);
+
+final class DefaultPrefix
+{
+    public static int $created = 0;
+
+    public function __construct()
+    {
+        ++self::$created;
+    }
+}
+
+it('maps the positional tail without evaluating an omitted default a second time', function (): void {
+    $serializer = new ContextFactorySerializer();
+    $pipeline = serializationPipeline(new SerializeInterceptor($serializer, context: ['options' => 'flags']));
+    $target = new CallableContext(static fn (DefaultPrefix $prefix = new DefaultPrefix(), object ...$options): string => $options[0]->name);
+    $first = (object) ['name' => 'first', 'flags' => 7];
+    $edited = $target->withPreparedParameters([])->withParameters([-1 => $first, 1 => (object) ['flags' => 9]]);
+    $before = DefaultPrefix::$created;
+
+    $pipeline->handle($edited);
+
+    expect($serializer->calls)->toBe([['first', 'json', ['flags' => 7]]])
+        ->and(DefaultPrefix::$created - $before)->toBe(1);
+});
+
+it('prefers the exact variadic name over a positional value after edits', function (): void {
+    $target = new CallableContext(static fn (object ...$options): null => null);
+    $prepared = $target->withPreparedParameters([(object) ['flags' => 7]])
+        ->withParameter('options', (object) ['flags' => 9]);
+    $serializer = new ContextFactorySerializer();
+    $interceptor = new SerializeInterceptor($serializer, context: ['options' => 'flags']);
+
+    $interceptor->intercept($prepared, contextFactoryResult('data'));
+
+    expect($serializer->calls)->toBe([['data', 'json', ['flags' => 9]]]);
+});
 
 it('uses native argument errors instead of injecting callback suffix dependencies', function (): void {
     $serializer = new ContextFactorySerializer();

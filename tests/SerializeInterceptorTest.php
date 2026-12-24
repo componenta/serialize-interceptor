@@ -3,42 +3,19 @@
 declare(strict_types=1);
 
 use Componenta\Interceptor\CallableContext;
-use Componenta\Interceptor\CallableContextInterface;
-use Componenta\Interceptor\ContextHandlerInterface;
 use Componenta\Interceptor\Serialization\Attribute\Serialize;
 use Componenta\Interceptor\Serialization\SerializeInterceptor;
-use Symfony\Component\Serializer\SerializerInterface;
+use Symfony\Component\Process\Process;
 
-final class RecordingSerializer implements SerializerInterface
-{
-    public mixed $data = null;
-    public string $format = '';
-    public array $context = [];
+require_once __DIR__ . '/Fixture/Serialization.php';
 
-    public function serialize(mixed $data, string $format, array $context = []): string
-    {
-        $this->data = $data;
-        $this->format = $format;
-        $this->context = $context;
+it('captures options and property aliases before attribute autoload can change references', function (): void {
+    $process = new Process([PHP_BINARY, '-n', __DIR__ . '/Fixture/FirstContext.php']);
+    $process->mustRun();
 
-        return json_encode(['data' => $data, 'context' => $context], JSON_THROW_ON_ERROR);
-    }
-
-    public function deserialize(mixed $data, string $type, string $format, array $context = []): mixed
-    {
-        return null;
-    }
-}
-
-final readonly class FixedResultHandler implements ContextHandlerInterface
-{
-    public function __construct(private mixed $result) {}
-
-    public function handle(CallableContextInterface $context): mixed
-    {
-        return $this->result;
-    }
-}
+    expect($process->getErrorOutput())->toBe('')
+        ->and($process->getOutput())->toBe('{"data":7,"context":{"groups":["initial"],"public_flag":true}}');
+});
 
 it('serializes handler result with static context', function () {
     $serializer = new RecordingSerializer();

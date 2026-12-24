@@ -10,11 +10,21 @@ use Componenta\Interceptor\ContextHandlerInterface;
 use Componenta\Interceptor\InterceptorInterface;
 use Componenta\Interceptor\Serialization\Attribute\Serialize;
 use InvalidArgumentException;
+use PropertyHookType;
 use ReflectionParameter;
+use ReflectionProperty;
 use Symfony\Component\Serializer\SerializerInterface;
 
 final readonly class SerializeInterceptor implements InterceptorInterface
 {
+    /** @internal Keep Serialize::ATTR_MAP available here without autoloading the attribute before capture. */
+    public const string PROPERTY_MAP_KEY = '__serialize_map';
+
+    /** @var array<string, mixed> */
+    private array $context;
+    /** @var array<array-key, string> */
+    private array $aliases;
+
     /**
      * Calls $contextFactory($selectedData, $entryContext), when provided, after
      * the continuation and return-wrapper processing. It must return an array
@@ -27,9 +37,23 @@ final readonly class SerializeInterceptor implements InterceptorInterface
     public function __construct(
         private SerializerInterface $serializer,
         private string $format = 'json',
-        private array $context = [],
+        array $context = [],
         private ?Closure $contextFactory = null,
     ) {
+        $aliases = [];
+        if (array_key_exists(self::PROPERTY_MAP_KEY, $context)) {
+            $map = $context[self::PROPERTY_MAP_KEY];
+            if (!is_array($map)) {
+                throw new InvalidArgumentException('The serializer context property map must be an array.');
+            }
+            // Property names such as "1" are valid sources even when PHP stores the key as an integer.
+            foreach ($map as $property => $alias) {
+                $aliases[$property] = self::optionKey($alias, (string) $property);
+            }
+            unset($context[self::PROPERTY_MAP_KEY]);
+        }
+        $this->aliases = $aliases;
+        $this->context = $this->validateContext($context, 'Static');
     }
 
     public function intercept(
@@ -40,11 +64,12 @@ final readonly class SerializeInterceptor implements InterceptorInterface
         $serializerContext = $this->resolveContext($context);
 
         if (is_array($result) && array_key_exists(Serialize::ATTR_DATA, $result)) {
-            $serializerContext = [
-                ...$serializerContext,
-                ...$this->validateContext($result[Serialize::ATTR_CONTEXT] ?? [], 'Returned'),
-            ];
-
+            if (array_key_exists(Serialize::ATTR_CONTEXT, $result)) {
+                $serializerContext = [
+                    ...$serializerContext,
+                    ...$this->validateContext($result[Serialize::ATTR_CONTEXT], 'Returned'),
+                ];
+            }
             $result = $result[Serialize::ATTR_DATA];
         }
 
@@ -86,37 +111,16 @@ final readonly class SerializeInterceptor implements InterceptorInterface
         }
 
         $parametersByName = null;
-        /** @var array<string, string> $map */
-        $map = $this->context[Serialize::ATTR_MAP] ?? [];
         $resolved = [];
 
         foreach ($this->context as $key => $value) {
-            if ($key === Serialize::ATTR_MAP) {
-                continue;
-            }
-
             $isPropertyName = is_string($value);
             if ($isPropertyName) {
                 $parametersByName ??= $this->getParametersByName($context);
             }
             if ($isPropertyName && isset($parametersByName[$key])) {
                 $parameter = $parametersByName[$key];
-                static $unresolved = new \stdClass();
-                if ($context->prepared && !$parameter->isVariadic()) {
-                    $param = $context->getParameter($key, $unresolved);
-                } else {
-                    $parameters = $context->parameters;
-                    $parameterKey = array_key_exists($key, $parameters) ? $key : $parameter->getPosition();
-                    $param = array_key_exists($parameterKey, $parameters) ? $parameters[$parameterKey] : $unresolved;
-                }
-
-                if ($param === $unresolved) {
-                    throw new InvalidArgumentException(sprintf(
-                        '#[Serialize] context references parameter "%s" (position %d) which was not resolved.',
-                        $key,
-                        $parameter->getPosition(),
-                    ));
-                }
+                $param = self::mappedParameter($context, $parameter);
 
                 if (!is_object($param) || !property_exists($param, $value)) {
                     throw new InvalidArgumentException(sprintf(
@@ -129,7 +133,15 @@ final readonly class SerializeInterceptor implements InterceptorInterface
                     ));
                 }
 
-                $contextKey = $map[$value] ?? $value;
+                if (!self::isReadable($param, $value)) {
+                    throw new InvalidArgumentException(sprintf(
+                        '#[Serialize] property "%s" on parameter "%s" must be a publicly readable instance property.',
+                        $value,
+                        $key,
+                    ));
+                }
+
+                $contextKey = $this->aliases[$value] ?? self::optionKey($value, $key);
                 $resolved[$contextKey] = $param->$value;
                 continue;
             }
@@ -138,6 +150,66 @@ final readonly class SerializeInterceptor implements InterceptorInterface
         }
 
         return $resolved;
+    }
+
+    private static function mappedParameter(CallableContextInterface $context, ReflectionParameter $parameter): mixed
+    {
+        $name = $parameter->getName();
+        $position = $parameter->getPosition();
+        static $missing = new \stdClass();
+        $value = $context->getParameter($name, $missing);
+        if ($value === $missing && !$context->prepared) {
+            $value = $context->getParameter($position, $missing);
+        }
+        if ($value !== $missing) {
+            return $value;
+        }
+
+        if ($context->prepared && $parameter->isVariadic()) {
+            // Fill omitted fixed slots on a temporary context so reading the
+            // native vector cannot construct their default objects again.
+            for ($i = 0; $i < $position; ++$i) {
+                if ($context->getParameter($i, $missing) === $missing) {
+                    $context = $context->withParameter($i, null);
+                }
+            }
+            // PHP binds integer keys in insertion order, regardless of their value.
+            $index = 0;
+            foreach ($context->invocationArguments() as $key => $item) {
+                if (is_int($key) && $index++ === $position) {
+                    return $item;
+                }
+            }
+        }
+
+        throw new InvalidArgumentException(sprintf(
+            '#[Serialize] context references parameter "%s" (position %d) which was not resolved.',
+            $name,
+            $position,
+        ));
+    }
+
+    private static function optionKey(mixed $value, string $source): string
+    {
+        // PHP converts integer-like names to integer array keys.
+        if (!is_string($value) || array_key_first([$value => true]) !== $value) {
+            throw new InvalidArgumentException(sprintf('Expected a string serializer context key for "%s".', $source));
+        }
+
+        return $value;
+    }
+
+    private static function isReadable(object $object, string $name): bool
+    {
+        $property = new ReflectionProperty($object, $name);
+        if (!$property->isPublic() || $property->isStatic()) {
+            return false;
+        }
+        if ($property->hasHook(PropertyHookType::Get)) {
+            return true;
+        }
+
+        return !$property->isVirtual() && ($property->isLazy($object) || $property->isInitialized($object));
     }
 
     /**

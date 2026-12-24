@@ -75,7 +75,7 @@ Use a capture-free `static function` or a first-class function/static-method ref
 
 ## Parameter-Mapped Context
 
-Context can be built from already resolved method parameters. Use the parameter name as the array key and a publicly readable property name as its value. Prepared contexts resolve fixed parameters through `CallableContextInterface::getParameter()`. A variadic mapping uses its exact named argument first, then the argument at its declared position.
+Context can be built from already resolved method parameters. Use the parameter name as the array key and a publicly readable property name as its value. Prepared contexts resolve fixed parameters through `CallableContextInterface::getParameter()`. A variadic mapping uses the exact named argument first. Otherwise, a prepared context uses the first remaining positional variadic argument in invocation order, including after removal or reordering.
 
 ```php
 use Componenta\Interceptor\Serialization\Attribute\Serialize;
@@ -95,6 +95,8 @@ final class PostController
 
 If `$query->includeAuthor` is `true`, serializer context receives `['with_author' => true]`.
 
+The interceptor captures the top-level options and the property map at construction. Option names and aliases must remain string keys in PHP arrays. A numeric alias such as `'1'` becomes an integer key and is invalid. The source must be a readable public instance property. Nullable values and public getters are supported. Invalid mappings raise `InvalidArgumentException` before the context factory and serializer run.
+
 ## Return-Level Context
 
 A method may return special keys when context depends on the result:
@@ -108,7 +110,7 @@ return [
 ];
 ```
 
-`ATTR_CONTEXT` is merged with attribute context and wins on duplicate keys. An optional `contextFactory` runs afterward and has the final override priority.
+You may omit `ATTR_CONTEXT`. When present, it must be an array with string keys. Passing `null` for the whole context raises `InvalidArgumentException` before the factory or serializer runs. Individual options may be null. Returned options override the attribute context, and `contextFactory` has the final say.
 
 ## Ordering With Other Interceptors
 

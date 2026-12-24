@@ -27,10 +27,15 @@ it('rejects malformed return-level serializer context explicitly', function (mix
     $container = (new ContainerFactory())->create(new Config([], new Environment([])), new DependencyDefinitions([]));
     $pipeline = new InterceptingExecutor(
         $container->get(CallableExecutorInterface::class),
-        new SerializeInterceptor(new Serializer([], [new JsonEncoder()]))
+        new SerializeInterceptor(
+            new Serializer([], [new JsonEncoder()]),
+            contextFactory: static function (): never {
+                throw new LogicException('Invalid wrapper context reached the factory.');
+            },
+        ),
     );
     expect(fn () => $pipeline->call(static fn (): array => [
         Serialize::ATTR_DATA => ['value' => 1],
         Serialize::ATTR_CONTEXT => $returnedContext,
     ]))->toThrow(InvalidArgumentException::class, 'serializer context');
-})->with(['non-array' => ['invalid'], 'numeric keys' => [[1]]]);
+})->with(['null' => [null], 'non-array' => ['invalid'], 'numeric keys' => [[1]]]);

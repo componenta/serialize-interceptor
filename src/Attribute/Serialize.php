@@ -15,7 +15,7 @@ final class Serialize extends Intercept
 {
     public const string ATTR_DATA = '__serialize_data';
     public const string ATTR_CONTEXT = '__serialize_context';
-    public const string ATTR_MAP = '__serialize_map';
+    public const string ATTR_MAP = SerializeInterceptor::PROPERTY_MAP_KEY;
 
     /**
      * Calls $contextFactory($selectedData, $entryContext), when provided, after
